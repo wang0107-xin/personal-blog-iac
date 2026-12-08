@@ -1,0 +1,233 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - deploy/kustomization.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "22"
+
+jobs:
+  security:
+    name: Security scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan repository for secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install test dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run fatal Python checks
+        run: ruff check . --select E9,F63,F7,F82
+      - name: Run unit tests
+        env:
+          REDIS_ENABLED: "false"
+        run: pytest --junitxml=test-results.xml
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: backend/test-results.xml
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build production bundle
+        run: npm run build
+      - name: Upload production bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+  manifests:
+    name: Manifest validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kubeconform
+        run: |
+          curl -fsSL \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz kubeconform
+          sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
+      - name: Render Kustomize manifests
+        run: kubectl kustomize deploy > /tmp/blog-application.yaml
+      - name: Validate Kubernetes resources
+        run: |
+          kubeconform -strict -summary -ignore-missing-schemas \
+            /tmp/blog-application.yaml
+          kubeconform -strict -summary -ignore-missing-schemas \
+            platform/kyverno
+
+  images:
+    name: Build and scan ${{ matrix.component }}
+    needs:
+      - security
+      - backend
+      - frontend
+      - manifests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component:
+          - backend
+          - frontend
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set image reference
+        id: image
+        shell: bash
+        run: |
+          owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/blog-${{ matrix.component }}"
+          echo "image=${image}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+      - uses: docker/setup-buildx-action@v3
+      - name: Login to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.component }}
+          load: true
+          push: false
+          tags: ${{ steps.image.outputs.image }}:${{ steps.image.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Scan image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.image.outputs.image }}:${{ steps.image.outputs.tag }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.image.outputs.image }}:${{ steps.image.outputs.tag }}
+          format: spdx-json
+          output-file: sbom-${{ matrix.component }}.spdx.json
+      - name: Install Cosign
+        if: github.event_name == 'push'
+        uses: sigstore/cosign-installer@v3
+      - name: Push image
+        id: push
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          docker push "${{ steps.image.outputs.image }}:${{ steps.image.outputs.tag }}"
+          digest="$(docker inspect --format='{{index .RepoDigests 0}}' \
+            "${{ steps.image.outputs.image }}:${{ steps.image.outputs.tag }}" \
+            | cut -d@ -f2)"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "Pushed ${{ steps.image.outputs.image }}@${digest}" >> "${GITHUB_STEP_SUMMARY}"
+      - name: Sign image
+        if: github.event_name == 'push'
+        env:
+          COSIGN_EXPERIMENTAL: "true"
+        run: |
+          cosign sign --yes \
+            "${{ steps.image.outputs.image }}@${{ steps.push.outputs.digest }}"
+      - name: Verify image signature
+        if: github.event_name == 'push'
+        env:
+          COSIGN_EXPERIMENTAL: "true"
+        run: |
+          cosign verify \
+            --certificate-identity-regexp="https://github.com/${GITHUB_REPOSITORY}/.*" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+            "${{ steps.image.outputs.image }}@${{ steps.push.outputs.digest }}"
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ matrix.component }}
+          path: sbom-${{ matrix.component }}.spdx.json
+
+  promote:
+    name: Update GitOps image tags
+    if: github.event_name == 'push'
+    needs:
+      - images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update image references
+        shell: bash
+        run: |
+          owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          python3 scripts/update_kustomization.py \
+            --image "blog-backend=ghcr.io/${owner}/blog-backend:${GITHUB_SHA}" \
+            --image "blog-frontend=ghcr.io/${owner}/blog-frontend:${GITHUB_SHA}"
+      - name: Commit promoted image tags
+        shell: bash
+        run: |
+          if git diff --quiet -- deploy/kustomization.yaml; then
+            echo "No image changes to promote"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deploy/kustomization.yaml
+          git commit -m "chore: promote images for ${GITHUB_SHA}"
+          git push

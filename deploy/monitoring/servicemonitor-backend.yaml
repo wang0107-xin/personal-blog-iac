@@ -1,0 +1,25 @@
+# ServiceMonitor —— 告诉 Prometheus Operator「去抓哪个 Service 的 /metrics」
+# 有了它，就不用手改 prometheus.yml 再 reload，Operator 自动翻译成抓取配置。
+#
+# ⚠️ 关键坑：kube-prometheus-stack 默认只认带 release 标签的 ServiceMonitor
+#    （serviceMonitorSelectorNilUsesHelmValues: true）。
+#    先确认真实值：kubectl get prometheus -n monitoring -o jsonpath='{.items[0].spec.serviceMonitorSelector}'
+#    若输出 {"matchLabels":{"release":"prometheus"}}，就把下面的 release 改成对应值。
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: backend
+  namespace: blog
+  labels:
+    release: kube-prometheus-stack   # ← 改成你 kube-prometheus-stack 的 release 名
+spec:
+  selector:
+    matchLabels:
+      app: backend          # 选中 backend-svc.yaml 里的 Service
+  namespaceSelector:
+    matchNames:
+      - blog                # 否则 Operator 只在自己命名空间找
+  endpoints:
+    - port: http            # 对应 backend-svc.yaml 里 Service 端口名 http
+      path: /metrics        # prometheus_flask_exporter 自动暴露的路径
+      interval: 30s

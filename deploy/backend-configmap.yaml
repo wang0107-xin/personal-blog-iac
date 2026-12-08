@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: blog
+data:
+  FLASK_CONFIG: "pro"
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ""
+  REDIS_ENABLED: "true"
+  CORS_ORIGINS: "http://localhost:18080,http://127.0.0.1:18080"

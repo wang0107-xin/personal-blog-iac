@@ -1,0 +1,85 @@
+# 告警规则（PrometheusRule CRD）—— Prometheus 按这些规则评估，触发后推给 Alertmanager
+#
+# 分工：
+#   Prometheus   = 发现异常、产生告警
+#   Alertmanager = 收到告警后做去重 / 分组 / 静默 / 抑制 / 路由（发钉钉、邮件、webhook）
+#
+# 每条规则都带 for：必须持续满足这么久才触发，用来过滤瞬时抖动（防误报的关键）
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: blog-alerts
+  namespace: blog
+  labels:
+    release: kube-prometheus-stack     # ← 同样要匹配 Prometheus 的 ruleSelector
+spec:
+  groups:
+    - name: blog.rules
+      rules:
+        # ---------- 可用性 ----------
+        - alert: BlogAppDown
+          expr: kube_deployment_status_replicas_available{namespace="blog"} < 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "博客服务没有可用副本"
+            description: "Deployment {{ $labels.deployment }} 在 blog 命名空间可用副本为 {{ $value }}"
+
+        - alert: BlogMiddlewareDown
+          expr: kube_statefulset_status_replicas_ready{namespace="blog"} < 1
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "中间件 StatefulSet 就绪副本为 0"
+            description: "StatefulSet {{ $labels.statefulset }} 就绪副本为 {{ $value }}（MySQL/Redis 挂了）"
+
+        - alert: BlogBackendCrashLoop
+          expr: increase(kube_pod_container_status_restarts_total{namespace="blog", pod=~"backend-.*"}[15m]) > 3
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "后端 Pod 频繁重启（疑似 CrashLoop）"
+            description: "Pod {{ $labels.pod }} 15 分钟内重启超过 3 次，多半是 OOMKilled 或启动崩溃"
+
+        # ---------- 中间件 ----------
+        - alert: BlogMysqlDown
+          expr: mysql_up == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "MySQL 不可达"
+
+        - alert: BlogRedisDown
+          expr: redis_up == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Redis 不可达"
+
+        # ---------- 业务质量 ----------
+        - alert: BlogHigh5xx
+          expr: |
+            sum(rate(flask_http_request_total{namespace="blog", status=~"5.."}[5m]))
+              /
+            sum(rate(flask_http_request_total{namespace="blog"}[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "后端 5xx 错误率超过 5%"
+            description: "当前 5xx 占比 {{ $value | humanizePercentage }}，去 Grafana 看指标、Loki 查 Traceback 定位"
+
+        # ---------- 安全 ----------
+        - alert: BlogCaptchaBruteForce
+          expr: increase(blog_captcha_fail_total[5m]) > 50
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "验证码失败激增，疑似被暴力破解"
+            description: "5 分钟内验证码校验失败 {{ $value }} 次（业务自定义指标，纯 HTTP 指标看不出来）"

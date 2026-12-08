@@ -1,0 +1,88 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: blog-disallow-mutable-images
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: disallow-latest-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - blog
+      validate:
+        message: Images must use an immutable tag or digest.
+        pattern:
+          spec:
+            containers:
+              - image: "!*:latest"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: blog-require-runtime-controls
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: require-resources-and-probes
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - blog
+              selector:
+                matchLabels:
+                  app.kubernetes.io/part-of: personal-iac-platform
+      preconditions:
+        any:
+          - key: "{{ request.object.metadata.labels.app || '' }}"
+            operator: AnyIn
+            value:
+              - backend
+              - frontend
+      validate:
+        message: Application containers need resources and health probes.
+        pattern:
+          spec:
+            containers:
+              - resources:
+                  requests:
+                    cpu: "?*"
+                    memory: "?*"
+                  limits:
+                    cpu: "?*"
+                    memory: "?*"
+                readinessProbe: "?*"
+                livenessProbe: "?*"
+    - name: disallow-privileged
+      match:
+        any:
+          - resources:
+              kinds:
+                - Pod
+              namespaces:
+                - blog
+      preconditions:
+        any:
+          - key: "{{ request.object.metadata.labels.app || '' }}"
+            operator: AnyIn
+            value:
+              - backend
+              - frontend
+      validate:
+        message: Privileged containers are not allowed.
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  privileged: false
+            =(initContainers):
+              - securityContext:
+                  privileged: false

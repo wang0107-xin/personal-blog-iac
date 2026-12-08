@@ -1,0 +1,8 @@
+title = "Personal IaC Platform Gitleaks Configuration"
+
+[allowlist]
+description = "Documentation examples and automated test fixtures"
+paths = [
+  '''deploy/secret\.example\.yaml''',
+  '''backend/tests/.*''',
+]

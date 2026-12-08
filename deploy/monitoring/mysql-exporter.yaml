@@ -1,0 +1,56 @@
+# MySQL Exporter —— 把 MySQL 的状态翻译成 Prometheus 指标
+# MySQL 自身不会暴露 /metrics，必须靠这个 Exporter 去连它、把指标转成 Prometheus 格式
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql-exporter
+  namespace: blog
+  labels:
+    app: mysql-exporter
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mysql-exporter
+  template:
+    metadata:
+      labels:
+        app: mysql-exporter
+    spec:
+      containers:
+        - name: mysql-exporter
+          image: prom/mysqld-exporter:v0.15.1
+          ports:
+            - name: metrics          # 端口命名，ServiceMonitor 靠名字指定
+              containerPort: 9104
+          envFrom:
+            - secretRef:
+                name: blog-secrets
+          env:
+            - name: DATA_SOURCE_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: blog-secrets
+                  key: MYSQL_EXPORTER_DSN
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql-exporter
+  namespace: blog
+  labels:
+    app: mysql-exporter          # ServiceMonitor 用这个标签选中它
+spec:
+  selector:
+    app: mysql-exporter
+  ports:
+    - name: metrics
+      port: 9104
+      targetPort: 9104

@@ -1,0 +1,82 @@
+# Redis 单实例（Headless Service + ClusterIP Service + StatefulSet）
+# 同样是 StatefulSet：固定 Pod 名（redis-0）+ 独立的持久化 PVC
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-headless
+  namespace: blog
+  labels:
+    app: redis
+spec:
+  clusterIP: None          # 无头：StatefulSet 的管辖服务
+  selector:
+    app: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+# 普通 Service：业务访问入口（后端连的仍是 redis:6379，配置无需改动）
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: blog
+  labels:
+    app: redis
+spec:
+  selector:
+    app: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  namespace: blog
+spec:
+  serviceName: redis-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - name: redis
+              containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 3
+            periodSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi

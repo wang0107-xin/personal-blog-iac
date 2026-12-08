@@ -1,0 +1,7 @@
+images:
+  - path: spec/template/spec/containers[]/image
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+  - path: spec/template/spec/initContainers[]/image
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
