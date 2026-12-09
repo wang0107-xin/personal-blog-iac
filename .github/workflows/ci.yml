@@ -53,7 +53,7 @@ jobs:
       - name: Run unit tests
         env:
           REDIS_ENABLED: "false"
-        run: pytest --junitxml=test-results.xml
+        run: python -m pytest --junitxml=test-results.xml
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
