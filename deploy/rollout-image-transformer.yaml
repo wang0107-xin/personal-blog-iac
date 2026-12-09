@@ -1,5 +1,0 @@
-images:
-  - path: spec/template/spec/containers[]/image
-    kind: Rollout
-  - path: spec/template/spec/initContainers[]/image
-    kind: Rollout

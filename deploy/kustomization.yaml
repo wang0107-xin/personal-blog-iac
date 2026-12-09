@@ -15,8 +15,6 @@ resources:
   - pdb.yaml
   - resourcequota.yaml
   - smoke-test-job.yaml
-configurations:
-  - rollout-image-transformer.yaml
 images:
   - name: blog-backend
     newName: ghcr.io/change-me/blog-backend
